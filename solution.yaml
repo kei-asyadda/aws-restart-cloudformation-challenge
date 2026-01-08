@@ -1,0 +1,165 @@
+Description: Keyza Asyadda's Attempt to AWS re/Start CloudFormation challenge lab
+Parameters:
+    # VPC CIDR
+    VPCCidr:
+        Type: String
+        Default: 10.0.0.0/16
+
+    PublicSubnetCidr:
+        Type: String
+        Default: 10.0.0.0/24
+
+    PrivateSubnetCidr:
+        Type: String
+        Default: 10.0.1.0/24
+
+    AmazonLinuxAmiId:
+        Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+        Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+    InstanceType:
+        Type: String
+        Default: t3.micro
+
+Resources:
+    ## VPC
+    MyVPC:
+        Type: AWS::EC2::VPC
+        Properties:
+            CidrBlock: !Ref VPCCidr
+            EnableDnsSupport: true
+            EnableDnsHostnames: true
+            Tags:
+                - Key: Name
+                  Value: My VPC
+    ## IGW
+    MyIGW:
+        Type: AWS::EC2::InternetGateway
+        Properties:
+            Tags:
+                - Key: Name
+                  Value: MyIGW
+
+    ## Attach IGW to VPC
+    AttachMyIGWtoMyVPC:
+        Type: AWS::EC2::VPCGatewayAttachment
+        Properties:
+            VpcId: !Ref MyVPC
+            InternetGatewayId: !Ref MyIGW
+    ## Security Group for my Instance
+    MySecurityGroup:
+        Type: AWS::EC2::SecurityGroup
+        Properties:
+            GroupName: my-sg
+            GroupDescription: Security Group for My Instance
+            Tags:
+                - Key: Name
+                  Value: My Security Group
+            VpcId: !Ref MyVPC
+            SecurityGroupIngress:
+                - IpProtocol: tcp
+                  FromPort: 22
+                  ToPort: 22
+                  CidrIp: 0.0.0.0/0
+            SecurityGroupEgress:
+                - IpProtocol: -1
+                  FromPort: -1
+                  ToPort: -1
+                  CidrIp: 0.0.0.0/0
+    # Public subnet where NAT gateway will lie
+    MyPublicSubnet:
+        Type: AWS::EC2::Subnet
+        Properties:
+            MapPublicIpOnLaunch: true
+            VpcId: !Ref MyVPC
+            CidrBlock: !Ref PublicSubnetCidr
+            AvailabilityZone: !Select [0, !GetAZs ""]
+            Tags:
+                - Key: Name
+                  Value: My Public Subnet
+    # Public Route Table
+    MyPublicRouteTable:
+        Type: AWS::EC2::RouteTable
+        Properties:
+            Tags:
+                - Key: Name
+                  Value: MyPublicRouteTable
+            VpcId: !Ref MyVPC
+    # Add an entry to Public Route Table that
+    PublicRouteTableAddIGW:
+        Type: AWS::EC2::Route
+        DependsOn: AttachMyIGWtoMyVPC
+        Properties:
+            GatewayId: !Ref MyIGW
+            RouteTableId: !Ref MyPublicRouteTable
+            DestinationCidrBlock: 0.0.0.0/0
+
+    # Associate Public Subnet with this Route Table
+    AssociateMyPublicSubnetToMyPublicRouteTable:
+        Type: AWS::EC2::SubnetRouteTableAssociation
+        Properties:
+            RouteTableId: !Ref MyPublicRouteTable
+            SubnetId: !Ref MyPublicSubnet
+    # Private Subnet
+    MyPrivateSubnet:
+        Type: AWS::EC2::Subnet
+        Properties:
+            VpcId: !Ref MyVPC
+            CidrBlock: !Ref PrivateSubnetCidr
+            AvailabilityZone: !Select [0, !GetAZs ""]
+            Tags:
+                - Key: Name
+                  Value: My Private Subnet
+
+    # Private Route Table
+    MyPrivateRouteTable:
+        Type: AWS::EC2::RouteTable
+        Properties:
+            VpcId: !Ref MyVPC
+            Tags:
+                - Key: Name
+                  Value: MyPrivateRouteTable
+
+    #  Public IP for my NAT Gateway
+    MyStaticPublicIP:
+        Type: AWS::EC2::EIP
+        DependsOn: AttachMyIGWtoMyVPC
+        Properties:
+            Domain: Vpc
+
+    # My NAT Gateway
+    MyNATGateway:
+        Type: AWS::EC2::NatGateway
+        Properties:
+            AllocationId: !GetAtt MyStaticPublicIP.AllocationId
+            SubnetId: !Ref MyPublicSubnet
+            Tags:
+                - Key: Name
+                  Value: MyNATGateway
+    # Add entry to private routa table
+    PrivateRouteTableAddNATGateway:
+        Type: AWS::EC2::Route
+        Properties:
+            NatGatewayId: !Ref MyNATGateway
+            RouteTableId: !Ref MyPrivateRouteTable
+            DestinationCidrBlock: 0.0.0.0/0
+
+    # Associate private subnet to private route table
+    AssociateMyPrivateSubnetToMyPrivateRouteTable:
+        Type: AWS::EC2::SubnetRouteTableAssociation
+        Properties:
+            RouteTableId: !Ref MyPrivateRouteTable
+            SubnetId: !Ref MyPrivateSubnet
+
+    #My Instance
+    MyInstance:
+        Type: AWS::EC2::Instance
+        Properties:
+            Tags:
+                - Key: Name
+                  Value: My Instance
+            InstanceType: !Ref InstanceType
+            ImageId: !Ref AmazonLinuxAmiId
+            SecurityGroupIds:
+                - !Ref MySecurityGroup
+            SubnetId: !Ref MyPrivateSubnet
+            AvailabilityZone: !Select [0, !GetAZs ""]
